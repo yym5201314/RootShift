@@ -4,8 +4,8 @@
 
 @interface AxsRootShiftResultController : UIViewController
 
-- (instancetype)axs_rootshift_initWithTitle:(NSString *)title
-                                     status:(NSString *)status
-                                     report:(NSString *)report;
+- (void)axs_rootshift_configureWithTitle:(NSString *)title
+                                  status:(NSString *)status
+                                  report:(NSString *)report;
 
 @end

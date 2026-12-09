@@ -289,10 +289,10 @@
 }
 
 - (void)axs_rootshift_presentReport:(NSString *)report status:(NSString *)status title:(NSString *)title {
-    AxsRootShiftResultController *controller =
-        [[AxsRootShiftResultController alloc] axs_rootshift_initWithTitle:title
-                                                                   status:status
-                                                                   report:report.length ? report : @"（引擎没有输出内容）"];
+    AxsRootShiftResultController *controller = [[AxsRootShiftResultController alloc] init];
+    [controller axs_rootshift_configureWithTitle:title
+                                          status:status
+                                          report:report.length ? report : @"（引擎没有输出内容）"];
     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
     navigation.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:navigation animated:YES completion:nil];

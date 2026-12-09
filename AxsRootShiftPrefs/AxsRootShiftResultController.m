@@ -8,16 +8,12 @@
 
 @implementation AxsRootShiftResultController
 
-- (instancetype)axs_rootshift_initWithTitle:(NSString *)title
-                                     status:(NSString *)status
-                                     report:(NSString *)report {
-    self = [super initWithNibName:nil bundle:nil];
-    if (self) {
-        self.title = title;
-        _axs_rootshift_statusText = [status copy];
-        _axs_rootshift_reportText = [report copy];
-    }
-    return self;
+- (void)axs_rootshift_configureWithTitle:(NSString *)title
+                                  status:(NSString *)status
+                                  report:(NSString *)report {
+    self.title = title;
+    self.axs_rootshift_statusText = status;
+    self.axs_rootshift_reportText = report;
 }
 
 - (void)viewDidLoad {
