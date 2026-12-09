@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "RootShift",
+  "id": "rootshift",
+  "display_name": "RootShift",
+  "class_prefix": "AxsRootShift",
+  "symbol_prefix": "axs_rootshift",
+  "package": "com.axs.rootshift",
+  "bundle": "com.apple.Preferences",
+  "sdk_version": "16.5",
+  "minimum_ios": "14.0",
+  "preferences": true,
+  "slider": false,
+  "github_actions": true
+}
