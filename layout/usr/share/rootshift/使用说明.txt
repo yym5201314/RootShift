@@ -1,0 +1,70 @@
+RootShift —— 隐根(roothide) deb 转无根(rootless) 使用说明
+=========================================================
+
+一、这是什么
+  把面向 roothide(隐根) 越狱打包的 deb，转换成 rootless(无根, /var/jb) 越狱能直接安装的 deb。
+  转换引擎已改成原生程序（/var/jb/usr/bin/rootshift），不再需要 Python。
+
+二、运行要求
+  1. 已越狱的 rootless 设备（Dopamine / 无根越狱）。
+  2. 系统里有 dpkg-deb（越狱自带 dpkg 就包含它）。不需要 Python、不需要 ldid。
+  3. 转换时请保持设置界面在前台，不要锁屏。
+
+三、设置面板用法
+  1. 打开「设置 → RootShift」。
+  2. 点「选择 deb 文件…」，从「文件」里挑一个 deb（会复制到 /var/mobile/Documents/RootShift）。
+  3. 点「扫描（只读体检）」先看依赖/路径情况，或直接点「转换为无根 deb」。
+  4. 转换完成后会弹出报告，成品与输入包在同一目录。
+
+四、命令行用法
+  rootshift scan <包.deb>                      只体检，不改文件
+  rootshift convert <包.deb> [-o 输出.deb] [--bump] [--fix-scripts] [--dry-run]
+
+  示例：
+    rootshift scan /var/mobile/Documents/RootShift/xxx_1.0_iphoneos-arm64e.deb
+    rootshift convert /var/mobile/Documents/RootShift/xxx_1.0_iphoneos-arm64e.deb --bump --fix-scripts
+
+  --bump         版本号末尾 -N 自增（1.0-1 → 1.0-2）
+  --fix-scripts  同时给 postinst/prerm 等安装脚本里的绝对路径加 /var/jb
+  --dry-run      只演练，不写出文件
+  --report 文件  把报告另存为文本
+
+五、输出命名
+  按 Debian 命名规则把架构段换成无根架构：
+    com.foo.bar_1.0_iphoneos-arm64e.deb  →  com.foo.bar_1.0_iphoneos-arm64.deb
+  名字不符合「包名_版本_架构」时追加 _rootless；
+  若结果与输入同名（本来就是 iphoneos-arm64），追加 _converted。
+
+六、转换具体做了什么
+  1. dpkg-deb 解包出 control 与数据树。
+  2. 扫描数据树里的所有 Mach-O（支持 fat 双架构）：
+     - 对 libroothide / libhide2less 等隐根库，把强链接 load command 改成弱链接（不删除命令，避免库序号错位）；
+     - 把 .jbroot 形式的依赖路径改写成 /var/jb/...；
+     - 把 _jbroot 导入符号改成弱引用，并把调用桩改成直通（ret）；
+     - 反推 jbroot() 调用点的参数，把包内系统路径（/Library、/usr、/Applications 等）
+       改写成 /var/jb/...。C 字符串走 adrp/add 重编码或常量表指针改写，
+       CFString 走 __cfstring 结构的 data 指针与长度改写；
+       设备真实路径（/var/mobile、/var/containers、/tmp 等）保持原样。
+  3. 原地重算 CodeDirectory 页哈希（SHA-1 / SHA-256 / SHA-384），不改签名结构、不改 codeLimit。
+  4. control 修正：Architecture 改为 iphoneos-arm64；Depends 去掉 roothide 相关依赖。
+  5. 数据树加 var/jb 前缀，用 dpkg-deb 重新打包（--root-owner-group，权限归 root）。
+  6. 反向验收：重新解包成品，逐个切片验页哈希、检查是否还有强链接隐根依赖/强引用 _jbroot。
+
+七、注意事项
+  1. 这是「页哈希重算」而不是 ldid 重签：只适用于本身已有签名的二进制（越狱环境不校验签名者），
+     不适用于需要完整重签的 App 包。
+  2. 少数把路径放在非常规位置（内联常量、运行时拼字符串、dlsym 取 jbroot）的包无法静态改写，
+     报告里会出现 WARN「参数无法静态解析 / 分类不确定」，请人工复核。
+  3. 报告里出现 ERROR 时退出码为 2，成品可能需要人工处理。
+  4. 转换不修改原包；请确认输出目录有足够空间（临时目录会占用与解包后同样大小的空间）。
+  5. 安装成品前建议先卸载原隐根版本，避免同一包名残留。
+
+八、常见问题
+  Q: 提示「找不到 dpkg-deb」？
+  A: 越狱环境的 dpkg 不完整，重新安装 dpkg（Sileo 里搜索 dpkg）后重试。
+
+  Q: 转换完成但安装报依赖错误？
+  A: 原包 Depends 里可能还引用了隐根专属包，用 --bump 出个新版本，或手动编辑 control。
+
+  Q: 报告里「空间不足，写不下新路径」？
+  A: 该二进制的 __TEXT 段没有足够空洞放新字符串，需要人工用十六进制工具处理。

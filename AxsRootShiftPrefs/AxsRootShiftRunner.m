@@ -20,10 +20,8 @@ static char **axs_rootshift_make_environment(void) {
         if (separator.location == NSNotFound) continue;
         values[[line substringToIndex:separator.location]] = [line substringFromIndex:separator.location + 1];
     }
-    // 设置 App 的 PATH 通常不含越狱前缀，引擎内部可能调用 zstd。
-    values[@"PATH"] = @"/var/jb/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-    values[@"PYTHONIOENCODING"] = @"utf-8";
-    values[@"PYTHONDONTWRITEBYTECODE"] = @"1";
+    // 设置 App 的 PATH 通常不含越狱前缀，引擎需要能找到 dpkg-deb 等系统工具。
+    values[@"PATH"] = @"/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     values[@"LANG"] = @"en_US.UTF-8";
     values[@"LC_ALL"] = @"en_US.UTF-8";
 
@@ -101,7 +99,7 @@ static NSString *axs_rootshift_execute(NSString *executable, NSArray<NSString *>
     if (spawnResult != 0) {
         close(fds[0]);
         if (status) *status = -1;
-        return [NSString stringWithFormat:@"无法启动 Python 进程（errno %d）。", spawnError];
+        return [NSString stringWithFormat:@"无法启动转换引擎（errno %d）。", spawnError];
     }
 
     NSMutableData *buffer = [NSMutableData data];
@@ -153,14 +151,11 @@ static NSString *axs_rootshift_execute(NSString *executable, NSArray<NSString *>
     return runner;
 }
 
-+ (NSString *)axs_rootshift_pythonPath {
++ (NSString *)axs_rootshift_toolPath {
     NSArray<NSString *> *candidates = @[
-        axs_rootshift_resourcePath(@"/usr/bin/python3"),
-        axs_rootshift_resourcePath(@"/usr/bin/python3.9"),
-        @"/var/jb/usr/bin/python3",
-        @"/var/jb/usr/bin/python3.9",
-        @"/usr/bin/python3",
-        @"/usr/bin/python3.9",
+        axs_rootshift_resourcePath(@"/usr/bin/rootshift"),
+        @"/var/jb/usr/bin/rootshift",
+        @"/usr/bin/rootshift",
     ];
     NSFileManager *manager = [NSFileManager defaultManager];
     for (NSString *path in candidates) {
@@ -169,10 +164,6 @@ static NSString *axs_rootshift_execute(NSString *executable, NSArray<NSString *>
         }
     }
     return nil;
-}
-
-+ (NSString *)axs_rootshift_enginePath {
-    return axs_rootshift_resourcePath(@"/usr/share/rootshift/r2r.py");
 }
 
 + (NSString *)axs_rootshift_workingDirectory {
@@ -205,18 +196,12 @@ static NSString *axs_rootshift_execute(NSString *executable, NSArray<NSString *>
 
 - (void)axs_rootshift_runArguments:(NSArray<NSString *> *)arguments
                         completion:(AxsRootShiftRunnerCompletion)completion {
-    NSString *python = [AxsRootShiftRunner axs_rootshift_pythonPath];
-    NSString *engine = [AxsRootShiftRunner axs_rootshift_enginePath];
+    NSString *tool = [AxsRootShiftRunner axs_rootshift_toolPath];
     NSFileManager *manager = [NSFileManager defaultManager];
 
-    if (!python.length || ![manager isExecutableFileAtPath:python]) {
+    if (!tool.length || ![manager isExecutableFileAtPath:tool]) {
         axs_rootshift_finish(completion, 127,
-            @"未检测到 python3。请先在 Sileo 安装 Procursus 的 Python 3 包，再回到此面板重试。", 0);
-        return;
-    }
-    if (!engine.length || ![manager fileExistsAtPath:engine]) {
-        axs_rootshift_finish(completion, 127,
-            [NSString stringWithFormat:@"找不到转换引擎：%@", engine ?: @"r2r.py"], 0);
+            @"未检测到转换引擎 /usr/bin/rootshift。请重新安装 RootShift。", 0);
         return;
     }
 
@@ -228,13 +213,10 @@ static NSString *axs_rootshift_execute(NSString *executable, NSArray<NSString *>
         _busy = YES;
     }
 
-    NSString *script = engine;
-    NSArray<NSString *> *all = [@[script] arrayByAddingObjectsFromArray:arguments ?: @[]];
     NSDate *started = [NSDate date];
-
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int status = -1;
-        NSString *output = axs_rootshift_execute(python, all, &status);
+        NSString *output = axs_rootshift_execute(tool, arguments, &status);
         NSTimeInterval elapsed = -started.timeIntervalSinceNow;
 
         @synchronized (self) {

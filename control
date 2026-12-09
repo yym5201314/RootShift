@@ -2,11 +2,9 @@ Package: com.axs.rootshift
 Name: RootShift
 Version: 5.2.0
 Architecture: iphoneos-arm64
-Description: 隐根(roothide) deb 转无根(rootless)：设置内选包、扫描与转换，内置 r2r 引擎
+Description: 隐根(roothide) deb 转无根(rootless)：设置内选包、扫描与转换，内置原生引擎（无需 Python）
 Maintainer: Axs
 Author: Axs
 Section: Axs-Tweaks
-Depends: firmware (>= 15.0), preferenceloader
-Recommends: python3
 Icon: https://axs66.github.io/pro/icon/rootshift.png
 Sileodepiction: https://axs66.github.io/pro/sileodepiction/rootshift/js.json

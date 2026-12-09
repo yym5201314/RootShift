@@ -105,16 +105,11 @@
 #pragma mark - 环境
 
 - (NSString *)axs_rootshift_environmentFooterText {
-    NSString *python = [AxsRootShiftRunner axs_rootshift_pythonPath];
-    NSString *engine = [AxsRootShiftRunner axs_rootshift_enginePath];
-    BOOL engineExists = engine.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:engine];
-    if (python.length && engineExists) {
-        return [NSString stringWithFormat:@"Python：%@\n引擎：%@", python, engine];
+    NSString *tool = [AxsRootShiftRunner axs_rootshift_toolPath];
+    if (tool.length) {
+        return [NSString stringWithFormat:@"引擎：%@（原生，无需 Python）\n打包：dpkg-deb", tool];
     }
-    if (!python.length) {
-        return @"未检测到 python3。请先在 Sileo 安装 Procursus 的 Python 3 包，再重新打开本面板。";
-    }
-    return [NSString stringWithFormat:@"引擎缺失：%@\n请重新安装 RootShift。", engine ?: @"r2r.py"];
+    return @"未检测到转换引擎 /usr/bin/rootshift，请重新安装 RootShift。";
 }
 
 - (void)axs_rootshift_refreshEnvironmentFooter {
@@ -219,9 +214,10 @@
 
     NSString *outputPath = nil;
     if (converting) {
-        outputPath = [[input stringByDeletingPathExtension] stringByAppendingString:@"_rootless.deb"];
-        if ([outputPath isEqualToString:input]) {
-            outputPath = [[input stringByDeletingPathExtension] stringByAppendingString:@"_converted.deb"];
+        outputPath = [self axs_rootshift_outputPathForInput:input];
+        if (!outputPath.length) {
+            [self axs_rootshift_showAlertWithTitle:@"无法生成输出路径" message:input];
+            return;
         }
         [arguments addObjectsFromArray:@[@"-o", outputPath]];
         if ([preferences[@"bump"] boolValue]) [arguments addObject:@"--bump"];
@@ -247,6 +243,42 @@
         }];
 }
 
+- (NSString *)axs_rootshift_outputPathForInput:(NSString *)input {
+    NSString *name = input.lastPathComponent;
+    NSString *extension = name.pathExtension;
+    if (![extension.lowercaseString isEqualToString:@"deb"]) return nil;
+
+    NSString *stem = [name stringByDeletingPathExtension];
+    NSArray<NSString *> *parts = [stem componentsSeparatedByString:@"_"];
+    NSString *newStem = nil;
+    if (parts.count >= 3) {
+        NSString *arch = parts.lastObject;
+        if ([arch.lowercaseString hasPrefix:@"iphoneos-arm"]) {
+            NSString *package = [[parts subarrayWithRange:NSMakeRange(0, parts.count - 2)]
+                                 componentsJoinedByString:@"_"];
+            NSString *version = parts[parts.count - 2];
+            if (package.length && version.length) {
+                newStem = [NSString stringWithFormat:@"%@_%@_iphoneos-arm64", package, version];
+            }
+        }
+    }
+    if (!newStem.length) {
+        newStem = [stem stringByAppendingString:@"_rootless"];
+    }
+
+    NSString *directory = [input stringByDeletingLastPathComponent];
+    NSString *output = [newStem stringByAppendingPathExtension:extension];
+    if (directory.length) {
+        output = [directory stringByAppendingPathComponent:output];
+    }
+    if ([[output stringByStandardizingPath] isEqualToString:[input stringByStandardizingPath]]) {
+        NSString *alternate = [[stem stringByAppendingString:@"_converted"]
+                               stringByAppendingPathExtension:extension];
+        output = directory.length ? [directory stringByAppendingPathComponent:alternate] : alternate;
+    }
+    return output;
+}
+
 - (NSString *)axs_rootshift_summaryForStatus:(int)status
                                      elapsed:(NSTimeInterval)elapsed
                                   outputPath:(NSString *)outputPath {
@@ -256,7 +288,7 @@
     } else if (status == 2) {
         state = @"完成，但报告里有 ERROR 项，请先人工复核";
     } else if (status == 127) {
-        state = @"失败：未找到 python3 或引擎缺失";
+        state = @"失败：未找到转换引擎 /usr/bin/rootshift";
     } else if (status > 128) {
         state = [NSString stringWithFormat:@"失败：进程收到信号 %d", status - 128];
     } else {
