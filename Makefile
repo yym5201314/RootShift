@@ -15,5 +15,19 @@ rootshift_INSTALL_PATH = /usr/bin
 
 include $(THEOS)/makefiles/tool.mk
 
+# 桌面 App：与设置面板共用运行器/结果页，点击图标即可选包转换
+APPLICATION_NAME = RootShift
+
+RootShift_FILES = $(wildcard AxsRootShiftApp/Sources/*.m) \
+                  AxsRootShiftPrefs/AxsRootShiftRunner.m \
+                  AxsRootShiftPrefs/AxsRootShiftResultController.m \
+                  AxsRootShiftPrefs/AxsRootShiftTask.m
+RootShift_CFLAGS = -fobjc-arc -I./Sources -I./AxsRootShiftPrefs
+RootShift_FRAMEWORKS = UIKit Foundation CoreFoundation UniformTypeIdentifiers
+RootShift_INSTALL_PATH = /Applications
+RootShift_CODESIGN_FLAGS = -S$(THEOS_PROJECT_DIR)/AxsRootShift.entitlements
+
+include $(THEOS)/makefiles/application.mk
+
 SUBPROJECTS += AxsRootShiftPrefs
 include $(THEOS_MAKE_PATH)/aggregate.mk

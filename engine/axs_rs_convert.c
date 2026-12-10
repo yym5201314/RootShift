@@ -786,6 +786,71 @@ static int axs_rewrite_paths(axs_slice *sl, const char *rel, axs_report *rep,
 
 /* ---------- 单个文件 ---------- */
 
+/* 把 install name / LC_RPATH 里的 .jbroot 隐根前缀换成 /var/jb。
+ * @loader_path/.jbroot/usr/lib -> /var/jb/usr/lib（换完一定变短，可原地写）。 */
+static void axs_rewrite_hidden_prefix(axs_slice *sl, axs_dylib *item, axs_report *rep,
+                                      const char *rel, const char *arch, const char *label,
+                                      int *changed) {
+    const char *jb = strstr(item->name, ".jbroot");
+    if (!jb) return;
+    char *newname = axs_asprintf("%s%s", AXS_RS_ROOTLESS_ROOT, jb + 7);
+    if (!newname) return;
+    uint32_t cmdsize = (uint32_t)sl->data[item->lc_off + 4] |
+                       ((uint32_t)sl->data[item->lc_off + 5] << 8) |
+                       ((uint32_t)sl->data[item->lc_off + 6] << 16) |
+                       ((uint32_t)sl->data[item->lc_off + 7] << 24);
+    uint32_t name_off = (uint32_t)sl->data[item->lc_off + 8] |
+                        ((uint32_t)sl->data[item->lc_off + 9] << 8) |
+                        ((uint32_t)sl->data[item->lc_off + 10] << 16) |
+                        ((uint32_t)sl->data[item->lc_off + 11] << 24);
+    size_t start = item->lc_off + name_off;
+    size_t max_len = (size_t)cmdsize > name_off ? cmdsize - name_off : 0;
+    if (strlen(newname) + 1 <= max_len && start + max_len <= sl->len) {
+        memset(sl->data + start, 0, max_len);
+        memcpy(sl->data + start, newname, strlen(newname));
+        axs_report_patch(rep, rel, arch, "-", "%s %s -> %s",
+                         label, item->name, newname);
+        *changed = 1;
+    } else {
+        axs_report_warn(rep, rel, "%s 过长放不下：%s -> %s",
+                        label, item->name, newname);
+    }
+    free(newname);
+}
+
+/* 统计 __cstring 里仍然带隐根前缀的字符串，给用户一个明确提示。 */
+static void axs_report_hidden_literals(axs_slice *sl, const char *rel, axs_report *rep,
+                                       const char *arch) {
+    const axs_section *cstr = axs_slice_section(sl, "__TEXT", "__cstring");
+    if (!cstr || cstr->size == 0) return;
+    size_t start = cstr->offset;
+    size_t end = start + (size_t)cstr->size;
+    if (end > sl->len) end = sl->len;
+    size_t hits = 0;
+    char sample[96];
+    sample[0] = '\0';
+    for (size_t i = start; i + 9 <= end; i++) {
+        if (sl->data[i] != '/') continue;
+        if (i != start && sl->data[i - 1] != 0) continue;   /* 只看字符串开头 */
+        if (memcmp(sl->data + i, "/.jbroot/", 9) == 0 ||
+            memcmp(sl->data + i, "/.jbroot\0", 9) == 0) {
+            hits++;
+            if (!sample[0]) {
+                size_t n = 0;
+                while (i + n < end && sl->data[i + n] && n + 1 < sizeof(sample)) n++;
+                memcpy(sample, sl->data + i, n);
+                sample[n] = '\0';
+            }
+        }
+    }
+    if (hits) {
+        axs_report_warn(rep, rel,
+                        "%s 还有 %u 处运行期硬编码隐根字符串（例：%s），"
+                        "dlopen/文件访问可能找不到，需人工确认",
+                        arch, (unsigned)hits, sample);
+    }
+}
+
 static int axs_convert_macho_file(const char *path, const char *rel, axs_report *rep,
                                   const char *tree_root, int dry) {
     size_t len = 0;
@@ -821,37 +886,28 @@ static int axs_convert_macho_file(const char *path, const char *rel, axs_report 
                     changed = 1;
                 }
             } else {
-                const char *jb = strstr(lib->name, ".jbroot");
-                if (!jb) continue;
-                char *newname = axs_asprintf("%s%s", AXS_RS_ROOTLESS_ROOT, jb + 7);
-                if (!newname) continue;
-                uint32_t cmdsize = (uint32_t)sl->data[lib->lc_off + 4] |
-                                   ((uint32_t)sl->data[lib->lc_off + 5] << 8) |
-                                   ((uint32_t)sl->data[lib->lc_off + 6] << 16) |
-                                   ((uint32_t)sl->data[lib->lc_off + 7] << 24);
-                uint32_t name_off = (uint32_t)sl->data[lib->lc_off + 8] |
-                                    ((uint32_t)sl->data[lib->lc_off + 9] << 8) |
-                                    ((uint32_t)sl->data[lib->lc_off + 10] << 16) |
-                                    ((uint32_t)sl->data[lib->lc_off + 11] << 24);
-                size_t start = lib->lc_off + name_off;
-                size_t max_len = (size_t)cmdsize > name_off ? cmdsize - name_off : 0;
-                if (strlen(newname) + 1 <= max_len) {
-                    memset(sl->data + start, 0, max_len);
-                    memcpy(sl->data + start, newname, strlen(newname));
-                    axs_report_patch(rep, rel, arch, "-", "依赖路径 %s -> %s",
-                                     lib->name, newname);
-                    changed = 1;
-                } else {
-                    axs_report_warn(rep, rel, "依赖路径过长放不下：%s -> %s", lib->name, newname);
-                }
-                free(newname);
+                axs_rewrite_hidden_prefix(sl, lib, rep, rel, arch, "依赖路径", &changed);
             }
         }
+
+        /* 1b. 搜索路径：隐根包里 @loader_path/.jbroot/usr/lib 这类 LC_RPATH 必须一起改，
+         * 否则 dlopen("@rpath/…") 在无根环境下找不到库，dlsym 拿到 NULL 后一处调用就崩。 */
+        for (size_t i = 0; i < sl->nrpaths; i++) {
+            axs_rewrite_hidden_prefix(sl, &sl->rpaths[i], rep, rel, arch, "搜索路径", &changed);
+        }
+
+        /* 1c. 残留隐根字面量：dlopen("/var/…/.jbroot/…") 这种运行期字符串不在 load command 里，
+         * 改不到就只能提示，避免用户以为转换完整。 */
+        axs_report_hidden_literals(sl, rel, rep, arch);
 
         /* 2. 路径改写（必须在改桩之前） */
         if (axs_rewrite_paths(sl, rel, rep, tree_root)) changed = 1;
 
-        /* 3. 导入符号弱化 + 调用桩直通 */
+        /* 3. 调用桩直通 + 按需弱化
+         * 安全前提：只有把该导入的**全部**绑定槽都改成直通（ret，原样返回入参路径），
+         * 才允许把它改成弱引用。弱引用在系统没有 libroot 时会被绑成空指针，
+         * 初始化器里一次调用就是 PAC 空指针崩溃（黑屏 → 安全模式）。
+         * 有槽改不动就保持强引用：dyld 会拒绝加载这个插件，但不会把宿主进程带崩。 */
         axs_stub *stubs = NULL;
         size_t nstubs = 0;
         axs_slice_collect_stubs(sl, &stubs, &nstubs);
@@ -859,6 +915,53 @@ static int axs_convert_macho_file(const char *path, const char *rel, axs_report 
             axs_import *imp = &sl->imports[i];
             if (!axs_is_jbroot_name(imp->name)) continue;
 
+            size_t slots = 0, direct = 0;
+            for (size_t b = 0; b < sl->nbinds; b++) {
+                if (sl->binds[b].idx != (uint32_t)imp->index) continue;
+                slots++;
+                for (size_t k = 0; k < nstubs; k++) {
+                    size_t soff = 0;
+                    if (axs_slice_va2off(sl, stubs[k].target_va, &soff) != 0) continue;
+                    if (soff != sl->binds[b].off) continue;
+                    size_t stub_off = 0;
+                    if (axs_slice_va2off(sl, stubs[k].stub_va, &stub_off) != 0) continue;
+                    if (stub_off + 4 > sl->len) continue;
+                    uint32_t cur = (uint32_t)sl->data[stub_off] |
+                                   ((uint32_t)sl->data[stub_off + 1] << 8) |
+                                   ((uint32_t)sl->data[stub_off + 2] << 16) |
+                                   ((uint32_t)sl->data[stub_off + 3] << 24);
+                    if (!axs_arm64_is_ret(cur)) {
+                        sl->data[stub_off] = (uint8_t)(AXS_ARM64_RET & 0xFF);
+                        sl->data[stub_off + 1] = (uint8_t)((AXS_ARM64_RET >> 8) & 0xFF);
+                        sl->data[stub_off + 2] = (uint8_t)((AXS_ARM64_RET >> 16) & 0xFF);
+                        sl->data[stub_off + 3] = (uint8_t)((AXS_ARM64_RET >> 24) & 0xFF);
+                        axs_report_patch(rep, rel, arch, "-", "调用桩直通（%s @%#llx）",
+                                         imp->name, (unsigned long long)stubs[k].stub_va);
+                        changed = 1;
+                    }
+                    direct++;
+                    break;
+                }
+            }
+
+            if (slots == 0) {
+                axs_report_warn(rep, rel, "%s 没有绑定槽（可能由 dlsym 获取），保持原有链接方式",
+                                imp->name);
+                continue;
+            }
+            if (direct < slots) {
+                if (imp->weak) {
+                    axs_report_error(rep, rel,
+                                     "%s 有 %u/%u 个绑定槽无法直通，而它本身是弱引用，"
+                                     "运行时会调用空指针，请改用其它版本或手工处理",
+                                     imp->name, (unsigned)direct, (unsigned)slots);
+                } else {
+                    axs_report_warn(rep, rel,
+                                    "%s 有 %u/%u 个绑定槽无法直通，保持强引用（不会空指针崩溃）",
+                                    imp->name, (unsigned)direct, (unsigned)slots);
+                }
+                continue;
+            }
             if (!imp->weak && sl->has_chained) {
                 uint8_t *p = sl->data + imp->entry_off;
                 if (sl->imports_format == 3) {
@@ -870,42 +973,6 @@ static int axs_convert_macho_file(const char *path, const char *rel, axs_report 
                 imp->weak = 1;
                 axs_report_patch(rep, rel, arch, "-", "导入符号 %s 改为弱引用", imp->name);
                 changed = 1;
-            }
-
-            size_t slots = 0;
-            for (size_t b = 0; b < sl->nbinds; b++) {
-                if (sl->binds[b].idx == (uint32_t)imp->index) slots++;
-            }
-            if (slots == 0) {
-                axs_report_warn(rep, rel, "%s 没有找到绑定槽（可能被内联或 dlsym）", imp->name);
-                continue;
-            }
-            size_t stub_hit = 0;
-            for (size_t b = 0; b < sl->nbinds; b++) {
-                if (sl->binds[b].idx != (uint32_t)imp->index) continue;
-                for (size_t k = 0; k < nstubs; k++) {
-                    size_t soff = 0;
-                    if (axs_slice_va2off(sl, stubs[k].target_va, &soff) != 0) continue;
-                    if (soff != sl->binds[b].off) continue;
-                    size_t stub_off = 0;
-                    if (axs_slice_va2off(sl, stubs[k].stub_va, &stub_off) != 0) continue;
-                    uint32_t cur = (uint32_t)sl->data[stub_off] |
-                                   ((uint32_t)sl->data[stub_off + 1] << 8) |
-                                   ((uint32_t)sl->data[stub_off + 2] << 16) |
-                                   ((uint32_t)sl->data[stub_off + 3] << 24);
-                    if (axs_arm64_is_ret(cur)) continue;
-                    sl->data[stub_off] = (uint8_t)(AXS_ARM64_RET & 0xFF);
-                    sl->data[stub_off + 1] = (uint8_t)((AXS_ARM64_RET >> 8) & 0xFF);
-                    sl->data[stub_off + 2] = (uint8_t)((AXS_ARM64_RET >> 16) & 0xFF);
-                    sl->data[stub_off + 3] = (uint8_t)((AXS_ARM64_RET >> 24) & 0xFF);
-                    axs_report_patch(rep, rel, arch, "-", "调用桩直通（%s @%#llx）",
-                                     imp->name, (unsigned long long)stubs[k].stub_va);
-                    stub_hit++;
-                    changed = 1;
-                }
-            }
-            if (stub_hit == 0) {
-                axs_report_info(rep, rel, "%s 未发现需要改写的桩（可能已是直通）", imp->name);
             }
         }
         free(stubs);

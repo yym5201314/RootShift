@@ -17,6 +17,10 @@ for scheme in "$@"; do
 done
 
 : "${THEOS:?Set THEOS to a compatible Theos toolchain first}"
+
+# Windows 上编辑过的工作区可能丢掉可执行位，dpkg 会因此拒绝安装。
+chmod 0755 layout/DEBIAN/postinst layout/DEBIAN/prerm 2>/dev/null || true
+
 for scheme in "$@"; do
     package_scheme="$scheme"
     if [ "$scheme" = rootful ]; then package_scheme=""; fi

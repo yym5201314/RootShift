@@ -8,13 +8,23 @@ RootShift —— 隐根(roothide) deb 转无根(rootless) 使用说明
 二、运行要求
   1. 已越狱的 rootless 设备（Dopamine / 无根越狱）。
   2. 系统里有 dpkg-deb（越狱自带 dpkg 就包含它）。不需要 Python、不需要 ldid。
-  3. 转换时请保持设置界面在前台，不要锁屏。
+  3. 转换时请保持 RootShift 界面（App 或设置面板）在前台，不要锁屏。
 
-三、设置面板用法
-  1. 打开「设置 → RootShift」。
-  2. 点「选择 deb 文件…」，从「文件」里挑一个 deb（会复制到 /var/mobile/Documents/RootShift）。
-  3. 点「扫描（只读体检）」先看依赖/路径情况，或直接点「转换为无根 deb」。
-  4. 转换完成后会弹出报告，成品与输入包在同一目录。
+三、两种用法
+
+  A. 桌面 App（推荐）
+    1. 主屏幕打开「RootShift」。
+    2. 点「选择 deb 文件…」，从「文件」里挑一个 deb（会复制到 /var/mobile/Documents/RootShift）。
+    3. 需要的话打开「版本号 +1」「修复安装脚本」。
+    4. 点「扫描（只读体检）」先看依赖/路径情况，或直接点「转换为无根 deb」。
+    5. 完成后会弹出报告；成品与输入包在同一目录，点「分享成品 deb」可以导出到「文件」。
+    选项与设置面板共用同一份配置，改哪边都一样。
+
+  B. 设置面板
+    1. 打开「设置 → RootShift」。
+    2. 点「选择 deb 文件…」，从「文件」里挑一个 deb（会复制到 /var/mobile/Documents/RootShift）。
+    3. 点「扫描（只读体检）」先看依赖/路径情况，或直接点「转换为无根 deb」。
+    4. 转换完成后会弹出报告，成品与输入包在同一目录。
 
 四、命令行用法
   rootshift scan <包.deb>                      只体检，不改文件
@@ -40,11 +50,15 @@ RootShift —— 隐根(roothide) deb 转无根(rootless) 使用说明
   2. 扫描数据树里的所有 Mach-O（支持 fat 双架构）：
      - 对 libroothide / libhide2less 等隐根库，把强链接 load command 改成弱链接（不删除命令，避免库序号错位）；
      - 把 .jbroot 形式的依赖路径改写成 /var/jb/...；
-     - 把 _jbroot 导入符号改成弱引用，并把调用桩改成直通（ret）；
+     - 把 LC_RPATH 里 @loader_path/.jbroot/... 这种搜索路径也改成 /var/jb/...
+       （dlopen("@rpath/xxx") 全靠它，漏改会导致 dlsym 拿到 NULL、初始化器里一次调用就崩）；
+     - 只有在把 _jbroot 的**全部**调用桩都改成直通（ret）之后，才把这个导入改成弱引用；
+       有桩改不动就保持强引用——最坏是这个插件加载失败，而不是把宿主进程带崩；
      - 反推 jbroot() 调用点的参数，把包内系统路径（/Library、/usr、/Applications 等）
        改写成 /var/jb/...。C 字符串走 adrp/add 重编码或常量表指针改写，
        CFString 走 __cfstring 结构的 data 指针与长度改写；
-       设备真实路径（/var/mobile、/var/containers、/tmp 等）保持原样。
+       设备真实路径（/var/mobile、/var/containers、/tmp 等）保持原样；
+     - 字符串表里残留的 "/.jbroot/..." 硬编码改不到，会在报告里给出 WARN。
   3. 原地重算 CodeDirectory 页哈希（SHA-1 / SHA-256 / SHA-384），不改签名结构、不改 codeLimit。
   4. control 修正：Architecture 改为 iphoneos-arm64；Depends 去掉 roothide 相关依赖。
   5. 数据树加 var/jb 前缀，用 dpkg-deb 重新打包（--root-owner-group，权限归 root）。

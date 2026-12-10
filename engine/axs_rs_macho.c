@@ -454,6 +454,31 @@ static int axs_slice_parse_dylib(axs_slice *sl, size_t off, uint32_t cmdsize, ui
     return 0;
 }
 
+/* LC_RPATH 结构与 dylib 一样：path_offset(4) 之后就是路径字符串 */
+static int axs_slice_parse_rpath(axs_slice *sl, size_t off, uint32_t cmdsize) {
+    const uint8_t *d = sl->data;
+    if (cmdsize < 12) return -1;
+    uint32_t name_off = axs_rd32le(d + off + 8);
+    if (name_off >= cmdsize) return -1;
+    size_t start = off + name_off;
+    size_t limit = off + cmdsize;
+    size_t end = start;
+    while (end < limit && d[end]) end++;
+    char *name = malloc(end - start + 1);
+    if (!name) return -1;
+    memcpy(name, d + start, end - start);
+    name[end - start] = '\0';
+    if (axs_grow((void **)&sl->rpaths, &sl->caprpaths, sl->nrpaths + 1, sizeof(axs_dylib)) != 0) {
+        free(name);
+        return -1;
+    }
+    axs_dylib *item = &sl->rpaths[sl->nrpaths++];
+    item->name = name;
+    item->cmd = AXS_LC_RPATH;
+    item->lc_off = off;
+    return 0;
+}
+
 static int axs_slice_parse(axs_slice *sl) {
     if (sl->len < 32) return -1;
     if (axs_rd32le(sl->data) != AXS_MH_MAGIC_64) return -1;
@@ -472,6 +497,8 @@ static int axs_slice_parse(axs_slice *sl) {
         } else if (base == AXS_LC_LOAD_DYLIB || base == 0xDu || base == 0x18u ||
                    base == 0x1Fu || base == 0x23u) {
             axs_slice_parse_dylib(sl, off, cmdsize, cmd);
+        } else if (base == AXS_LC_RPATH) {
+            axs_slice_parse_rpath(sl, off, cmdsize);
         } else if (base == AXS_LC_CODE_SIGNATURE) {
             sl->sig_off = axs_rd32le(sl->data + off + 8);
             sl->sig_size = axs_rd32le(sl->data + off + 12);
@@ -545,10 +572,12 @@ void axs_fat_free(axs_fat *fat) {
     for (size_t i = 0; i < fat->nslices; i++) {
         axs_slice *sl = &fat->slices[i];
         for (size_t k = 0; k < sl->ndylibs; k++) free(sl->dylibs[k].name);
+        for (size_t k = 0; k < sl->nrpaths; k++) free(sl->rpaths[k].name);
         for (size_t k = 0; k < sl->nimports; k++) free(sl->imports[k].name);
         free(sl->segs);
         free(sl->sects);
         free(sl->dylibs);
+        free(sl->rpaths);
         free(sl->imports);
         free(sl->binds);
     }

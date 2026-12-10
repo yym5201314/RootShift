@@ -1,0 +1,28 @@
+#!/bin/sh
+set -e
+
+APP_LINK=/Applications/RootShift.app
+
+# Rootless/roothide 把应用装在隐根里；SpringBoard 只扫描 /Applications，需要补一个软链接。
+APP_REAL=""
+for candidate in /var/jb/Applications/RootShift.app /var/containers/Bundle/Application/.jbroot*/Applications/RootShift.app; do
+    if [ -d "$candidate" ]; then
+        APP_REAL="$candidate"
+        break
+    fi
+done
+
+if [ -n "$APP_REAL" ] && [ "$APP_REAL" != "$APP_LINK" ] && [ ! -e "$APP_LINK" ]; then
+    ln -s "$APP_REAL" "$APP_LINK" 2>/dev/null || true
+fi
+
+UICACHE=""
+for candidate in /var/jb/usr/bin/uicache /usr/bin/uicache; do
+    if [ -x "$candidate" ]; then UICACHE="$candidate"; break; fi
+done
+
+if [ -n "$UICACHE" ]; then
+    "$UICACHE" -p "$APP_LINK" >/dev/null 2>&1 || "$UICACHE" -a >/dev/null 2>&1 || true
+fi
+
+exit 0

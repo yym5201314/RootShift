@@ -12,6 +12,7 @@
 #define AXS_LC_SEGMENT_64 0x19u
 #define AXS_LC_LOAD_DYLIB 0xCu
 #define AXS_LC_LOAD_WEAK_DYLIB 0x80000018u
+#define AXS_LC_RPATH 0x1Cu
 #define AXS_LC_CODE_SIGNATURE 0x1Du
 #define AXS_LC_DYLD_CHAINED_FIXUPS 0x80000034u
 
@@ -78,6 +79,9 @@ typedef struct {
     size_t nsects, capsects;
     axs_dylib *dylibs;
     size_t ndylibs, capdylibs;
+    /* LC_RPATH：dlopen("@rpath/...") 的搜索目录，隐根里同样带 .jbroot 前缀 */
+    axs_dylib *rpaths;
+    size_t nrpaths, caprpaths;
     axs_import *imports;
     size_t nimports, capimports;
     axs_bind_slot *binds;
