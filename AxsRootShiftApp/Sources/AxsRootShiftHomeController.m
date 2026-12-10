@@ -133,7 +133,7 @@ typedef NS_ENUM(NSInteger, AxsRootShiftOption) {
         return output ? [NSString stringWithFormat:@"%@\n%@", status, output] : status;
     }
     if (section == AxsRootShiftSectionOptions) {
-        return @"选项与「设置 → RootShift」共用同一份配置，改哪边都一样。";
+        return @"选项保存在 /var/mobile/Library/Preferences/com.axs.rootshift.plist，重装后仍保留。";
     }
     return nil;
 }

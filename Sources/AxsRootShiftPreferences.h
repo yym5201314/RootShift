@@ -19,7 +19,7 @@ static inline NSDictionary *axs_rootshift_readPreferences(void) {
     return [defaults persistentDomainForName:AxsRootShiftPreferencesDomain] ?: @{};
 }
 
-// The PreferenceBundle is the only caller allowed to write.
+// 桌面 App 是唯一写入方。
 static inline BOOL axs_rootshift_writePreference(NSString *key, id value, NSError **error) {
     NSString *path = axs_rootshift_preferencesPath();
     if (key.length == 0 || path.length == 0) {

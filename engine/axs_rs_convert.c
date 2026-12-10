@@ -851,6 +851,60 @@ static void axs_report_hidden_literals(axs_slice *sl, const char *rel, axs_repor
     }
 }
 
+static uint32_t axs_words_at(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+/* 数一数 __text 里有多少处代码直接读这个 GOT 槽（adrp(+add)+ldr）。
+ * 没有调用桩时只剩这种引用：读取值可能是拿去调用，也可能只是取地址/比较。
+ * 一处都没有 = 死导入，弱引用被绑成 0 也不影响运行。 */
+static unsigned axs_slot_refs(const axs_slice *sl, size_t slot_off) {
+    const axs_section *text = axs_slice_section(sl, "__TEXT", "__text");
+    if (!text) return 0;
+    uint64_t slot_va = 0;
+    if (axs_slice_off2va(sl, slot_off, &slot_va) != 0) return 0;
+    size_t start = text->offset;
+    size_t end = start + (size_t)text->size;
+    if (end > sl->len) end = sl->len;
+    unsigned hits = 0;
+    for (size_t off = start; off + 12 <= end; off += 4) {
+        uint32_t ins0 = axs_words_at(sl->data + off);
+        if (!axs_arm64_is_adrp(ins0)) continue;
+        uint64_t pc = 0;
+        if (axs_slice_off2va(sl, off, &pc) != 0) continue;
+        uint64_t page = 0;
+        uint32_t rd = axs_arm64_adrp_dec(ins0, pc, &page);
+        for (int k = 1; k <= 2; k++) {
+            size_t o2 = off + (size_t)k * 4;
+            if (o2 + 4 > end) break;
+            uint32_t ins = axs_words_at(sl->data + o2);
+            if (axs_arm64_is_ldr_uoff(ins)) {
+                uint32_t rt = 0, rn = 0, imm = 0;
+                axs_arm64_ldr_uoff_dec(ins, &rt, &rn, &imm);
+                if (rn == rd && page + imm == slot_va) hits++;
+                break;
+            }
+            if (axs_arm64_is_add_imm(ins)) {
+                uint32_t rd2 = 0, rn2 = 0, v = 0;
+                axs_arm64_addsub_dec(ins, &rd2, &rn2, &v);
+                if (rn2 == rd && page + v == slot_va) {
+                    size_t o3 = o2 + 4;
+                    if (o3 + 4 <= end) {
+                        uint32_t ins2 = axs_words_at(sl->data + o3);
+                        if (axs_arm64_is_ldr_uoff(ins2)) {
+                            uint32_t rt2 = 0, rn3 = 0, imm2 = 0;
+                            axs_arm64_ldr_uoff_dec(ins2, &rt2, &rn3, &imm2);
+                            if (rn3 == rd2 && imm2 == 0) hits++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return hits;
+}
+
 static int axs_convert_macho_file(const char *path, const char *rel, axs_report *rep,
                                   const char *tree_root, int dry) {
     size_t len = 0;
@@ -950,15 +1004,29 @@ static int axs_convert_macho_file(const char *path, const char *rel, axs_report 
                 continue;
             }
             if (direct < slots) {
-                if (imp->weak) {
+                unsigned refs = 0;
+                for (size_t b = 0; b < sl->nbinds; b++) {
+                    if (sl->binds[b].idx != (uint32_t)imp->index) continue;
+                    refs += axs_slot_refs(sl, sl->binds[b].off);
+                }
+                if (imp->weak && refs == 0) {
+                    axs_report_info(rep, rel,
+                                    "%s %s 的绑定槽没有任何代码引用（死导入），"
+                                    "弱引用被绑成 0 不影响运行",
+                                    axs_slice_arch_name(sl), imp->name);
+                } else if (imp->weak) {
                     axs_report_error(rep, rel,
-                                     "%s 有 %u/%u 个绑定槽无法直通，而它本身是弱引用，"
-                                     "运行时会调用空指针，请改用其它版本或手工处理",
-                                     imp->name, (unsigned)direct, (unsigned)slots);
+                                     "%s %s 有 %u/%u 个绑定槽无法直通（%u 处代码直接读槽，"
+                                     "不是调用桩）；它本身是弱引用，缺少 libroothide 时会被绑成 0，"
+                                     "这些位置可能解引用或调用空指针，请改用其它版本或手工处理",
+                                     axs_slice_arch_name(sl), imp->name,
+                                     (unsigned)(slots - direct), (unsigned)slots, refs);
                 } else {
                     axs_report_warn(rep, rel,
-                                    "%s 有 %u/%u 个绑定槽无法直通，保持强引用（不会空指针崩溃）",
-                                    imp->name, (unsigned)direct, (unsigned)slots);
+                                    "%s %s 有 %u/%u 个绑定槽无法直通，保持强引用"
+                                    "（不会空指针崩溃）",
+                                    axs_slice_arch_name(sl), imp->name,
+                                    (unsigned)(slots - direct), (unsigned)slots);
                 }
                 continue;
             }
@@ -1173,7 +1241,10 @@ static void axs_verify_visit(const char *path, const char *dir, void *opaque) {
         for (size_t i = 0; i < sl->nimports; i++) {
             const axs_import *imp = &sl->imports[i];
             if (axs_is_jbroot_name(imp->name) && !imp->weak) {
-                axs_report_error(ctx->rep, rel, "%s 仍有强引用符号：%s", arch, imp->name);
+                axs_report_error(ctx->rep, rel,
+                                 "%s 仍有强引用符号：%s（调用点无法安全直通，故意没削弱；"
+                                 "系统里没有 libroothide 时这个插件会被 dyld 拒绝加载，但不会把进程带崩）",
+                                 arch, imp->name);
             }
         }
     }

@@ -295,52 +295,56 @@ int axs_slice_collect_stubs(const axs_slice *sl, axs_stub **out, size_t *count) 
 
     for (size_t i = 0; i < sl->nsects; i++) {
         const axs_section *sec = &sl->sects[i];
-        int is_plain = strcmp(sec->name, "__stubs") == 0;
-        int is_other = strcmp(sec->name, "__auth_stubs") == 0 ||
-                       strcmp(sec->name, "__stub_helper") == 0;
-        if (!is_plain && !is_other) continue;
-        size_t step = is_plain ? 12 : 16;
-        size_t nstubs = (size_t)(sec->size / step);
-        for (size_t k = 0; k < nstubs; k++) {
-            uint64_t va = sec->addr + (uint64_t)k * step;
-            size_t off = 0;
-            if (axs_slice_va2off(sl, va, &off) != 0) continue;
-            if (off + 4 > sl->len) continue;
+        if (strcmp(sec->name, "__stubs") != 0 && strcmp(sec->name, "__auth_stubs") != 0) continue;
+        size_t start = sec->offset;
+        if (start >= sl->len) continue;
+        size_t size = (size_t)sec->size;
+        if (size > sl->len - start) size = sl->len - start;
+
+        /* 不再假设 12/16 字节步长：按 4 字节扫描 adrp -> ldr/add -> 间接跳转。
+         * 32 位经典桩、arm64e 的 __auth_stubs（braa）、带 nop 填充的变体都能认出来；
+         * 漏认的后果是导入只能保持强引用（插件可能不加载），所以宁可放宽扫描。 */
+        for (size_t k = 0; k + 12 <= size; k += 4) {
+            size_t off = start + k;
             uint32_t ins0 = axs_rd32le(sl->data + off);
             if (!axs_arm64_is_adrp(ins0)) continue;
+
+            uint64_t va = sec->addr + (uint64_t)k;
             uint64_t page = 0;
             axs_arm64_adrp_dec(ins0, va, &page);
-            int has_target = 0;
+
             uint64_t target = 0;
-            if (off + 8 <= sl->len) {
-                uint32_t ins1 = axs_rd32le(sl->data + off + 4);
-                if ((ins1 & 0xFF000000u) == 0x91000000u) {
-                    uint32_t shift = (ins1 >> 22) & 3u;
-                    target = page + (((ins1 >> 10) & 0xFFFu) << (12 * shift));
+            int has_target = 0;
+            size_t after = off + 4;
+            for (int step = 0; step < 3 && !has_target; step++) {
+                if (after + 4 > start + size) break;
+                uint32_t ins = axs_rd32le(sl->data + after);
+                if ((ins & 0xFF000000u) == 0x91000000u) {
+                    uint32_t shift = (ins >> 22) & 3u;
+                    target = page + (((ins >> 10) & 0xFFFu) << (12 * shift));
                     has_target = 1;
-                } else if ((ins1 & 0xFFC00000u) == 0xF9400000u) {
-                    target = page + ((ins1 >> 10) & 0xFFFu) * 8u;
+                } else if ((ins & 0xFFC00000u) == 0xF9400000u) {
+                    target = page + ((ins >> 10) & 0xFFFu) * 8u;
                     has_target = 1;
-                }
-            }
-            if (!has_target) {
-                for (int k2 = 1; k2 <= 2; k2++) {
-                    size_t io = off + (size_t)k2 * 4;
-                    if (io + 4 > sl->len) break;
-                    uint32_t ins = axs_rd32le(sl->data + io);
-                    if ((ins & 0xFFC00000u) == 0xF9400000u) {
-                        target = page + ((ins >> 10) & 0xFFFu) * 8u;
-                        has_target = 1;
-                        break;
-                    }
-                    if ((ins & 0xFF000000u) == 0x91000000u) {
-                        target = page + ((ins >> 10) & 0xFFFu);
-                        has_target = 1;
-                        break;
-                    }
+                } else {
+                    after += 4;
                 }
             }
             if (!has_target) continue;
+
+            /* 取完槽地址后必须紧跟间接跳转：br/blr/braa/blraa 同属 1101011 组 */
+            int branch = 0;
+            for (int step = 0; step < 2; step++) {
+                size_t bo = after + 4 + (size_t)step * 4;
+                if (bo + 4 > start + size || bo + 4 > sl->len) break;
+                uint32_t ins = axs_rd32le(sl->data + bo);
+                if ((ins & 0xFE000000u) == 0xD6000000u) {
+                    branch = 1;
+                    break;
+                }
+            }
+            if (!branch) continue;
+
             if (axs_grow((void **)&items, &cap, n + 1, sizeof(axs_stub)) != 0) continue;
             items[n].stub_va = va;
             items[n].target_va = target;
